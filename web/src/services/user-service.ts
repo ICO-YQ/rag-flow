@@ -25,6 +25,8 @@ const {
   createSystemToken,
   getSystemConfig,
   setLangfuseConfig,
+  tongyi_models,
+  tongyi_sync_models,
 } = api;
 
 const methods = {
@@ -94,6 +96,14 @@ const methods = {
   },
   deleteFactory: {
     url: deleteFactory,
+    method: 'post',
+  },
+  tongyi_models: {
+    url: tongyi_models,
+    method: 'post',
+  },
+  tongyi_sync_models: {
+    url: tongyi_sync_models,
     method: 'post',
   },
   listToken: {

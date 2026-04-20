@@ -33,6 +33,8 @@ export const enum LLMApiAction {
   DeleteLlm = 'deleteLlm',
   EnableLlm = 'enableLlm',
   DeleteFactory = 'deleteFactory',
+  TongyiModels = 'tongyiModels',
+  TongyiSyncModels = 'tongyiSyncModels',
 }
 
 export const useFetchLlmList = (modelType?: LlmModelType) => {
@@ -438,4 +440,72 @@ export const useDeleteFactory = () => {
   });
 
   return { data, loading, deleteFactory: mutateAsync };
+};
+
+export interface ITongyiModelsParams {
+  api_key: string;
+  base_url?: string;
+}
+
+export interface ITongyiModel {
+  llm_name: string;
+  model_type: string;
+  available: boolean;
+  fid: string;
+}
+
+export interface ITongyiModelsResponse {
+  models: ITongyiModel[];
+  total: number;
+}
+
+export const useTongyiModels = () => {
+  const {
+    data,
+    isPending: loading,
+    mutateAsync,
+  } = useMutation({
+    mutationKey: [LLMApiAction.TongyiModels],
+    mutationFn: async (params: ITongyiModelsParams) => {
+      const { data } = await userService.tongyi_models(params);
+      return data?.data as ITongyiModelsResponse;
+    },
+  });
+
+  return { data, loading, fetchTongyiModels: mutateAsync };
+};
+
+export interface ITongyiSyncModelsResponse {
+  success: boolean;
+  sync_count: number;
+}
+
+export const useTongyiSyncModels = () => {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+  const {
+    data,
+    isPending: loading,
+    mutateAsync,
+  } = useMutation({
+    mutationKey: [LLMApiAction.TongyiSyncModels],
+    mutationFn: async (params: ITongyiModelsParams) => {
+      const { data } = await userService.tongyi_sync_models(params);
+      if (data.code === 0) {
+        queryClient.invalidateQueries({ queryKey: [LLMApiAction.MyLlmList] });
+        queryClient.invalidateQueries({
+          queryKey: [LLMApiAction.MyLlmListDetailed],
+        });
+        queryClient.invalidateQueries({ queryKey: [LLMApiAction.LlmList] });
+        message.success(
+          t('message.tongyiSyncSuccess', {
+            count: data.data?.sync_count || 0,
+          }),
+        );
+      }
+      return data?.data as ITongyiSyncModelsResponse;
+    },
+  });
+
+  return { data, loading, syncTongyiModels: mutateAsync };
 };

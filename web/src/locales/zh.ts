@@ -1154,6 +1154,7 @@ General：实体和关系提取提示来自 GitHub - microsoft/graphrag：基于
       modified: '更新成功',
       created: '创建成功',
       deleted: '删除成功',
+      tongyiSyncSuccess: '成功同步 {{count}} 个阿里云百炼模型',
       renamed: '重命名成功',
       operated: '操作成功',
       updated: '更新成功',

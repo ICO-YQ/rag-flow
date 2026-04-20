@@ -10,6 +10,7 @@ import {
   useSaveApiKey,
   useSaveTenantInfo,
   useSelectLlmOptionsByModelType,
+  useTongyiSyncModels,
 } from '@/hooks/use-llm-request';
 import { useFetchTenantInfo } from '@/hooks/use-user-setting-request';
 import { IAddLlmRequestBody } from '@/interfaces/request/llm';
@@ -24,12 +25,46 @@ export type VerifyResult = {
   isValid: boolean | null;
   logs: string;
 };
+
+export const useSubmitTongyiSync = () => {
+  const [syncLoading, setSyncLoading] = useState(false);
+  const { syncTongyiModels } = useTongyiSyncModels();
+  const queryClient = useQueryClient();
+
+  const onTongyiSync = useCallback(
+    async (apiKey: string, baseUrl?: string) => {
+      setSyncLoading(true);
+      try {
+        const result = await syncTongyiModels({
+          api_key: apiKey,
+          base_url: baseUrl,
+        });
+        if (result?.success) {
+          queryClient.invalidateQueries({ queryKey: ['llmList'] });
+          queryClient.invalidateQueries({ queryKey: ['myLlmList'] });
+          queryClient.invalidateQueries({ queryKey: ['myLlmListDetailed'] });
+        }
+        return result;
+      } finally {
+        setSyncLoading(false);
+      }
+    },
+    [syncTongyiModels, queryClient],
+  );
+
+  return {
+    syncLoading,
+    onTongyiSync,
+  };
+};
+
 export const useSubmitApiKey = () => {
   const [savingParams, setSavingParams] = useState<SavingParamsState>(
     {} as SavingParamsState,
   );
   const [editMode, setEditMode] = useState(false);
   const { saveApiKey } = useSaveApiKey();
+  const { onTongyiSync, syncLoading } = useSubmitTongyiSync();
   const [saveLoading, setSaveLoading] = useState(false);
   const {
     visible: apiKeyVisible,
@@ -51,6 +86,10 @@ export const useSubmitApiKey = () => {
       if (!isVerify) {
         setSaveLoading(false);
         if (ret.code === 0) {
+          // 如果是 Tongyi-Qianwen，自动同步模型列表
+          if (savingParams.llm_factory === LLMFactory.TongYiQianWen) {
+            await onTongyiSync(postBody.api_key, postBody.base_url);
+          }
           queryClient.invalidateQueries({ queryKey: ['llmList'] });
           hideApiKeyModal();
           setEditMode(false);
@@ -72,7 +111,7 @@ export const useSubmitApiKey = () => {
         return res;
       }
     },
-    [hideApiKeyModal, saveApiKey, savingParams, queryClient],
+    [hideApiKeyModal, saveApiKey, savingParams, queryClient, onTongyiSync],
   );
 
   const onShowApiKeyModal = useCallback(
@@ -85,7 +124,7 @@ export const useSubmitApiKey = () => {
   );
 
   return {
-    saveApiKeyLoading: saveLoading,
+    saveApiKeyLoading: saveLoading || syncLoading,
     initialApiKey: '',
     llmFactory: savingParams.llm_factory,
     editMode,

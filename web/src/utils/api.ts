@@ -33,6 +33,8 @@ export default {
   delete_llm: `${api_host}/llm/delete_llm`,
   enable_llm: `${api_host}/llm/enable_llm`,
   deleteFactory: `${api_host}/llm/delete_factory`,
+  tongyi_models: `${api_host}/llm/tongyi_models`,
+  tongyi_sync_models: `${api_host}/llm/tongyi_sync_models`,
 
   // data source
   dataSourceSet: `${api_host}/connector/set`,

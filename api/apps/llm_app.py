@@ -17,6 +17,7 @@ import asyncio
 import logging
 import json
 import os
+import httpx
 from quart import request
 
 from api.apps import login_required, current_user
@@ -27,6 +28,104 @@ from common.constants import StatusEnum, LLMType
 from api.db.db_models import TenantLLM
 from rag.utils.base64_image import test_image
 from rag.llm import EmbeddingModel, ChatModel, RerankModel, CvModel, TTSModel, OcrModel, Seq2txtModel
+
+
+# Tongyi-Qianwen (阿里云百炼) 默认 base URL
+TONGYI_DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+async def fetch_tongyi_models(api_key: str, base_url: str = None) -> list:
+    """
+    从阿里云百炼 API 获取所有可用的模型列表
+
+    Args:
+        api_key: 阿里云百炼 API Key
+        base_url: API base URL (可选，默认使用 Tongyi 默认 URL)
+
+    Returns:
+        list: 模型列表，每个模型包含 id, type 等信息
+    """
+    if not base_url:
+        base_url = TONGYI_DEFAULT_BASE_URL
+
+    models_url = f"{base_url.rstrip('/')}/models"
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(
+                models_url,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json"
+                }
+            )
+
+            if response.status_code != 200:
+                logging.warning(f"Failed to fetch Tongyi models: {response.status_code} - {response.text}")
+                return []
+
+            data = response.json()
+            models = []
+
+            # 解析返回的模型列表
+            if "data" in data:
+                for model in data["data"]:
+                    model_id = model.get("id", "")
+                    if model_id:
+                        # 根据模型名称推断模型类型
+                        model_type = infer_tongyi_model_type(model_id)
+                        models.append({
+                            "id": model_id,
+                            "type": model_type,
+                            "owned_by": model.get("owned_by", "alibaba"),
+                            "object": model.get("object", "model")
+                        })
+
+            logging.info(f"Fetched {len(models)} models from Tongyi-Qianwen API")
+            return models
+
+    except Exception as e:
+        logging.exception(f"Error fetching Tongyi models: {e}")
+        return []
+
+
+def infer_tongyi_model_type(model_id: str) -> str:
+    """
+    根据模型名称推断模型类型
+
+    Args:
+        model_id: 模型 ID/名称
+
+    Returns:
+        str: 模型类型 (chat, embedding, rerank, image2text, speech2text, tts)
+    """
+    # Embedding 模型
+    embedding_keywords = ["embedding", "text-embedding"]
+    if any(kw in model_id.lower() for kw in embedding_keywords):
+        return LLMType.EMBEDDING.value
+
+    # Rerank 模型
+    rerank_keywords = ["rerank", "gte-rerank"]
+    if any(kw in model_id.lower() for kw in rerank_keywords):
+        return LLMType.RERANK.value
+
+    # TTS 模型
+    tts_keywords = ["tts", "sambert", "speech-synthesis", "cosyvoice"]
+    if any(kw in model_id.lower() for kw in tts_keywords):
+        return LLMType.TTS.value
+
+    # Speech2Text 模型
+    speech2text_keywords = ["asr", "speech", "audio", "transcribe"]
+    if any(kw in model_id.lower() for kw in speech2text_keywords):
+        return LLMType.SPEECH2TEXT.value
+
+    # Image2Text / VL 模型
+    vl_keywords = ["vl", "vision", "image", "qwen-vl"]
+    if any(kw in model_id.lower() for kw in vl_keywords):
+        return LLMType.IMAGE2TEXT.value
+
+    # 默认为 Chat 模型
+    return LLMType.CHAT.value
 
 
 @manager.route("/factories", methods=["GET"])  # noqa: F821
@@ -450,3 +549,170 @@ async def list_app():
         return get_json_result(data=res)
     except Exception as e:
         return server_error_response(e)
+
+
+@manager.route("/tongyi_models", methods=["POST"])  # noqa: F821
+@login_required
+@validate_request("api_key")
+async def tongyi_models():
+    """
+    获取阿里云百炼（Tongyi-Qianwen）的所有可用模型列表
+
+    此 API 通过调用阿里云百炼的 /v1/models 接口动态获取模型列表，
+    解决静态配置模型列表无法获取所有可用模型的问题。
+
+    请求参数:
+        api_key: 阿里云百炼 API Key (必填)
+        base_url: API base URL (可选，默认为阿里云百炼 OpenAI 兼容接口地址)
+
+    返回:
+        models: 模型列表，包含模型名称、类型等信息
+    """
+    try:
+        req = await get_request_json()
+        api_key = req["api_key"]
+        base_url = req.get("base_url", TONGYI_DEFAULT_BASE_URL)
+
+        # 获取模型列表
+        models = await fetch_tongyi_models(api_key, base_url)
+
+        if not models:
+            return get_data_error_result(
+                message="无法获取模型列表，请检查 API Key 是否正确或网络是否正常"
+            )
+
+        # 整理返回数据
+        result_models = []
+        for model in models:
+            result_models.append({
+                "llm_name": model["id"],
+                "model_type": model["type"],
+                "available": True,
+                "fid": "Tongyi-Qianwen"
+            })
+
+        return get_json_result(data={"models": result_models, "total": len(result_models)})
+
+    except Exception as e:
+        logging.exception(f"Error in tongyi_models API: {e}")
+        return server_error_response(e)
+
+
+@manager.route("/tongyi_sync_models", methods=["POST"])  # noqa: F821
+@login_required
+@validate_request("api_key")
+async def tongyi_sync_models():
+    """
+    同步阿里云百炼模型到用户配置
+
+    此 API 用于在配置 Tongyi-Qianwen API Key 后，
+    自动获取所有可用模型并保存到用户的 TenantLLM 配置中。
+
+    请求参数:
+        api_key: 阿里云百炼 API Key (必填)
+        base_url: API base URL (可选)
+
+    返回:
+        success: 是否成功
+        sync_count: 同步的模型数量
+    """
+    try:
+        req = await get_request_json()
+        api_key = req["api_key"]
+        base_url = req.get("base_url", TONGYI_DEFAULT_BASE_URL)
+        tenant_id = current_user.id
+
+        # 获取模型列表
+        models = await fetch_tongyi_models(api_key, base_url)
+
+        if not models:
+            return get_data_error_result(
+                message="无法获取模型列表，请检查 API Key 是否正确或网络是否正常"
+            )
+
+        sync_count = 0
+        for model in models:
+            llm_name = model["id"]
+            model_type = model["type"]
+
+            # 获取默认 max_tokens
+            max_tokens = get_default_max_tokens(llm_name)
+
+            llm_config = {
+                "api_key": api_key,
+                "api_base": base_url,
+                "max_tokens": max_tokens,
+            }
+
+            # 检查是否已存在，如果存在则更新，不存在则新增
+            if not TenantLLMService.filter_update(
+                [
+                    TenantLLM.tenant_id == tenant_id,
+                    TenantLLM.llm_factory == "Tongyi-Qianwen",
+                    TenantLLM.llm_name == llm_name
+                ],
+                llm_config
+            ):
+                TenantLLMService.save(
+                    tenant_id=tenant_id,
+                    llm_factory="Tongyi-Qianwen",
+                    llm_name=llm_name,
+                    model_type=model_type,
+                    api_key=api_key,
+                    api_base=base_url,
+                    max_tokens=max_tokens,
+                )
+            sync_count += 1
+
+        logging.info(f"Synced {sync_count} Tongyi-Qianwen models for tenant {tenant_id}")
+        return get_json_result(data={"success": True, "sync_count": sync_count})
+
+    except Exception as e:
+        logging.exception(f"Error in tongyi_sync_models API: {e}")
+        return server_error_response(e)
+
+
+def get_default_max_tokens(model_name: str) -> int:
+    """
+    根据模型名称获取默认的 max_tokens 值
+
+    Args:
+        model_name: 模型名称
+
+    Returns:
+        int: 默认 max_tokens 值
+    """
+    # 长文本模型
+    if "long" in model_name.lower():
+        return 1000000
+
+    # 大型模型（1M context）
+    if any(kw in model_name.lower() for kw in ["turbo", "flash", "1m", "1M"]):
+        return 1000000
+
+    # 中型模型（128k - 256k）
+    if any(kw in model_name.lower() for kw in ["plus", "max", "128k", "256k", "132k"]):
+        return 131072
+
+    # VL 模型
+    if any(kw in model_name.lower() for kw in ["vl", "vision"]):
+        return 765
+
+    # Embedding 模型
+    if "embedding" in model_name.lower():
+        return 8192
+
+    # Speech2Text 模型
+    if any(kw in model_name.lower() for kw in ["asr", "speech"]):
+        return 8000
+
+    # TTS 模型
+    if any(kw in model_name.lower() for kw in ["tts", "sambert"]):
+        return 2048
+
+    # Rerank 模型
+    if "rerank" in model_name.lower():
+        return 4000
+
+    # 默认值
+    return 8192
