@@ -17,6 +17,8 @@ import asyncio
 import logging
 import json
 import os
+
+import requests
 from quart import request
 
 from api.apps import login_required, current_user
@@ -24,9 +26,95 @@ from api.db.services.tenant_llm_service import LLMFactoriesService, TenantLLMSer
 from api.db.services.llm_service import LLMService
 from api.utils.api_utils import get_allowed_llm_factories, get_data_error_result, get_json_result, get_request_json, server_error_response, validate_request
 from common.constants import StatusEnum, LLMType
-from api.db.db_models import TenantLLM
+from api.db.db_models import TenantLLM, LLM
 from rag.utils.base64_image import test_image
 from rag.llm import EmbeddingModel, ChatModel, RerankModel, CvModel, TTSModel, OcrModel, Seq2txtModel
+
+
+BAILIAN_DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+def _classify_tongyi_model(name: str):
+    """Infer (model_type, tags, max_tokens, is_tools) from a Bailian model id."""
+    lname = (name or "").lower()
+    if "embedding" in lname:
+        if "v3" in lname or "v4" in lname:
+            return "embedding", "TEXT EMBEDDING,8K", 8192, False
+        return "embedding", "TEXT EMBEDDING,2K", 2048, False
+    if "rerank" in lname:
+        return "rerank", "RE-RANK,4K", 4000, False
+    if "asr" in lname or "paraformer" in lname or "sensevoice" in lname:
+        return "speech2text", "SPEECH2TEXT,8K", 8000, False
+    if "sambert" in lname or "cosyvoice" in lname or lname.endswith("-tts"):
+        return "tts", "TTS", 2048, False
+    if "-vl" in lname or "vl-" in lname or "omni" in lname:
+        if "256k" in lname or "qwen3-vl-plus" in lname:
+            return "image2text", "LLM,CHAT,IMAGE2TEXT,256K", 256000, True
+        return "image2text", "LLM,CHAT,IMAGE2TEXT,128K", 128000, True
+    if "qwen-long" in lname or "1m" in lname or "qwen-turbo" in lname or "qwen-flash" in lname:
+        max_tokens = 1000000
+    elif "qwen3-max" in lname or "qwen3-coder" in lname:
+        max_tokens = 256000
+    elif "qwen-plus" in lname or "qwq" in lname:
+        max_tokens = 131072
+    elif "qwen3" in lname or "deepseek-v3" in lname or "k2" in lname:
+        max_tokens = 128000
+    elif "deepseek-r1" in lname:
+        max_tokens = 65792
+    else:
+        max_tokens = 32768
+    tags = f"LLM,CHAT,{max_tokens // 1000}K"
+    is_tools = "r1" not in lname
+    return "chat", tags, max_tokens, is_tools
+
+
+def _fetch_bailian_models(api_key: str, base_url: str):
+    base = (base_url or BAILIAN_DEFAULT_BASE_URL).rstrip("/")
+    resp = requests.get(
+        f"{base}/models",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=15,
+    )
+    resp.raise_for_status()
+    body = resp.json()
+    return [m["id"] for m in body.get("data", []) if m.get("id")]
+
+
+def _sync_tongyi_qianwen_models(api_key: str, base_url: str):
+    """Pull the list of models available on Alibaba Cloud Bailian for this API key
+    and upsert them into the local `llm` table under fid='Tongyi-Qianwen'."""
+    model_names = _fetch_bailian_models(api_key, base_url)
+    added, updated, models = 0, 0, []
+    for name in model_names:
+        model_type, tags, max_tokens, is_tools = _classify_tongyi_model(name)
+        n = LLMService.filter_update(
+            [LLM.fid == "Tongyi-Qianwen", LLM.llm_name == name],
+            {
+                "model_type": model_type,
+                "tags": tags,
+                "max_tokens": max_tokens,
+                "is_tools": is_tools,
+                "status": "1",
+            },
+        )
+        if n:
+            updated += 1
+        else:
+            try:
+                LLMService.save(
+                    fid="Tongyi-Qianwen",
+                    llm_name=name,
+                    model_type=model_type,
+                    tags=tags,
+                    max_tokens=max_tokens,
+                    is_tools=is_tools,
+                    status="1",
+                )
+                added += 1
+            except Exception as e:
+                logging.warning(f"Tongyi-Qianwen save model {name} failed: {e}")
+        models.append({"name": name, "model_type": model_type, "max_tokens": max_tokens})
+    return {"added": added, "updated": updated, "total": len(model_names), "models": models}
 
 
 @manager.route("/factories", methods=["GET"])  # noqa: F821
@@ -139,6 +227,19 @@ async def set_api_key():
                 api_base=llm_config["api_base"],
                 max_tokens=llm_config["max_tokens"],
             )
+
+    # Auto-sync Bailian (Tongyi-Qianwen) model catalog so the user's selectable
+    # model list mirrors whatever is currently available under their API key.
+    # Failures here must not block the key save.
+    if factory == "Tongyi-Qianwen":
+        try:
+            await asyncio.to_thread(
+                _sync_tongyi_qianwen_models,
+                req["api_key"],
+                req.get("base_url", ""),
+            )
+        except Exception as e:
+            logging.warning(f"Tongyi-Qianwen model sync after set_api_key failed: {e}")
 
     return get_json_result(data=True)
 
@@ -338,6 +439,34 @@ async def add_llm():
         TenantLLMService.save(**llm)
 
     return get_json_result(data=True)
+
+
+@manager.route("/sync_factory_models", methods=["POST"])  # noqa: F821
+@login_required
+@validate_request("llm_factory", "api_key")
+async def sync_factory_models():
+    """Pull the live model catalog from a provider and upsert it into LLMService.
+
+    Currently supports Tongyi-Qianwen (Alibaba Cloud Bailian). The provider's
+    OpenAI-compatible /models endpoint is queried with the caller-supplied API
+    key; returned model ids are classified by name pattern and written into the
+    local `llm` table so that /llm/list reflects the provider's real catalog.
+    """
+    req = await get_request_json()
+    factory = req["llm_factory"]
+    api_key = req["api_key"]
+    base_url = req.get("base_url", "")
+
+    if factory not in [f.name for f in get_allowed_llm_factories()]:
+        return get_data_error_result(message=f"LLM factory {factory} is not allowed")
+
+    try:
+        if factory == "Tongyi-Qianwen":
+            result = await asyncio.to_thread(_sync_tongyi_qianwen_models, api_key, base_url)
+            return get_json_result(data=result)
+        return get_data_error_result(message=f"Sync is not yet supported for {factory}")
+    except Exception as e:
+        return server_error_response(e)
 
 
 @manager.route("/delete_llm", methods=["POST"])  # noqa: F821
