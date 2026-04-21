@@ -52,6 +52,44 @@ class Base(ABC):
 
         return rank
 
+    @staticmethod
+    def _response_value(resp, key, default=None):
+        if resp is None:
+            return default
+        if isinstance(resp, dict):
+            return resp.get(key, default)
+        try:
+            return getattr(resp, key)
+        except Exception:
+            pass
+        try:
+            return resp[key]
+        except Exception:
+            return default
+
+    @staticmethod
+    def _response_error(resp) -> str:
+        if resp is None:
+            return ""
+
+        if isinstance(resp, dict):
+            details = {k: resp[k] for k in ("code", "message", "request_id") if k in resp}
+            if details:
+                return json.dumps(details, ensure_ascii=False, default=str)
+            return json.dumps(resp, ensure_ascii=False, default=str)
+
+        for key in ("text", "message", "msg", "error", "code"):
+            value = Base._response_value(resp, key)
+            if value:
+                if isinstance(value, (dict, list)):
+                    return json.dumps(value, ensure_ascii=False, default=str)
+                return str(value)
+
+        try:
+            return json.dumps(dict(resp), ensure_ascii=False, default=str)
+        except Exception:
+            return str(resp)
+
 
 class JinaRerank(Base):
     _FACTORY_NAME = "Jina"
@@ -374,7 +412,8 @@ class QWenRerank(Base):
 
         resp = dashscope.TextReRank.call(api_key=self.api_key, model=self.model_name, query=query, documents=texts, top_n=len(texts), return_documents=False)
         rank = np.zeros(len(texts), dtype=float)
-        if resp.status_code == HTTPStatus.OK:
+        status_code = Base._response_value(resp, "status_code", "unknown")
+        if status_code == HTTPStatus.OK:
             try:
                 for r in resp.output.results:
                     rank[r.index] = r.relevance_score
@@ -382,7 +421,7 @@ class QWenRerank(Base):
                 log_exception(_e, resp)
             return rank, total_token_count_from_response(resp)
         else:
-            raise ValueError(f"Error calling QWenRerank model {self.model_name}: {resp.status_code} - {resp.text}")
+            raise ValueError(f"Error calling QWenRerank model {self.model_name}: {status_code} - {Base._response_error(resp)}")
 
 
 class HuggingfaceRerank(Base):

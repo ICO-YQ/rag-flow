@@ -17,6 +17,7 @@ import asyncio
 import logging
 import json
 import os
+import httpx
 from quart import request
 
 from api.apps import login_required, current_user
@@ -24,9 +25,167 @@ from api.db.services.tenant_llm_service import LLMFactoriesService, TenantLLMSer
 from api.db.services.llm_service import LLMService
 from api.utils.api_utils import get_allowed_llm_factories, get_data_error_result, get_json_result, get_request_json, server_error_response, validate_request
 from common.constants import StatusEnum, LLMType
-from api.db.db_models import TenantLLM
+from api.db.db_models import TenantLLM, LLM
 from rag.utils.base64_image import test_image
 from rag.llm import EmbeddingModel, ChatModel, RerankModel, CvModel, TTSModel, OcrModel, Seq2txtModel
+
+
+DASHSCOPE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+
+async def fetch_dashscope_models(api_key: str, base_url: str = None) -> list:
+    """
+    Fetch model list from Alibaba Cloud Dashscope (Bailian) API.
+    
+    Args:
+        api_key: The API key for Dashscope
+        base_url: Optional custom base URL (defaults to DASHSCOPE_BASE_URL)
+    
+    Returns:
+        List of model information dictionaries
+    """
+    url = base_url or DASHSCOPE_BASE_URL
+    models_url = f"{url}/models"
+    
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json"
+    }
+    
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get(models_url, headers=headers)
+            if response.status_code == 200:
+                data = response.json()
+                models = data.get("data", [])
+                return models
+            else:
+                logging.warning(f"Failed to fetch Dashscope models: {response.status_code} - {response.text}")
+                return []
+    except Exception as e:
+        logging.exception(f"Error fetching Dashscope models: {e}")
+        return []
+
+
+def classify_dashscope_model(model_id: str) -> tuple:
+    """
+    Classify a Dashscope model based on its name.
+    
+    Args:
+        model_id: The model identifier
+    
+    Returns:
+        Tuple of (model_type, max_tokens, is_tools)
+    """
+    model_type = LLMType.CHAT.value
+    max_tokens = 8192
+    is_tools = True
+    
+    if model_id.startswith("text-embedding") or model_id.startswith("text_embedding"):
+        model_type = LLMType.EMBEDDING.value
+        max_tokens = 8192
+        is_tools = False
+    elif "rerank" in model_id.lower() or model_id.startswith("gte-rerank"):
+        model_type = LLMType.RERANK.value
+        max_tokens = 4000
+        is_tools = False
+    elif "vl" in model_id.lower() or "vision" in model_id.lower() or model_id.startswith("qwen-vl") or model_id.startswith("qvq"):
+        model_type = LLMType.IMAGE2TEXT.value
+        max_tokens = 765
+        is_tools = True
+    elif "tts" in model_id.lower() or model_id.startswith("sambert") or "cosyvoice" in model_id.lower():
+        model_type = LLMType.TTS.value
+        max_tokens = 2048
+        is_tools = False
+    elif "asr" in model_id.lower() or "speech" in model_id.lower() or model_id.startswith("paraformer") or model_id.startswith("sensevoice"):
+        model_type = LLMType.SPEECH2TEXT.value
+        max_tokens = 26214400
+        is_tools = False
+    elif "ocr" in model_id.lower():
+        model_type = LLMType.OCR.value
+        max_tokens = 4096
+        is_tools = False
+    
+    if model_id.startswith("qwen3-max") or model_id.startswith("qwen-max"):
+        max_tokens = 262144
+    elif model_id.startswith("qwen3.6-plus") or model_id.startswith("qwen3.5-plus") or model_id.startswith("qwen-plus"):
+        max_tokens = 131072
+    elif model_id.startswith("qwen3.6-flash") or model_id.startswith("qwen3.5-flash") or model_id.startswith("qwen-flash"):
+        max_tokens = 1000000
+    elif model_id.startswith("qwen-turbo"):
+        max_tokens = 1000000
+    elif model_id.startswith("qwen-long"):
+        max_tokens = 10000000
+    elif model_id.startswith("qwq"):
+        max_tokens = 131072
+    elif model_id.startswith("qwen3-") and "vl" not in model_id.lower():
+        if "235b" in model_id or "480b" in model_id:
+            max_tokens = 256000
+        elif "32b" in model_id or "30b" in model_id or "14b" in model_id:
+            max_tokens = 128000
+        elif "8b" in model_id or "4b" in model_id:
+            max_tokens = 128000
+        elif "1.7b" in model_id or "0.6b" in model_id:
+            max_tokens = 32000
+    
+    return model_type, max_tokens, is_tools
+
+
+async def sync_dashscope_models_to_db(api_key: str, base_url: str = None, factory: str = "Tongyi-Qianwen"):
+    """
+    Sync Dashscope models to the database.
+    
+    Args:
+        api_key: The API key for Dashscope
+        base_url: Optional custom base URL
+        factory: The factory name (default: Tongyi-Qianwen)
+    """
+    models = await fetch_dashscope_models(api_key, base_url)
+    
+    if not models:
+        logging.warning(f"No models fetched from Dashscope for factory {factory}")
+        return
+    
+    existing_llms = LLMService.query(fid=factory)
+    existing_names = {llm.llm_name for llm in existing_llms}
+    
+    new_models = []
+    for model in models:
+        model_id = model.get("id", "")
+        if not model_id:
+            continue
+        
+        if model_id in existing_names:
+            continue
+        
+        model_type, max_tokens, is_tools = classify_dashscope_model(model_id)
+        
+        tags = f"LLM,{model_type.upper()}"
+        if max_tokens >= 1000000:
+            tags += ",1M"
+        elif max_tokens >= 100000:
+            tags += f",{max_tokens // 1024}K"
+        else:
+            tags += f",{max_tokens}"
+        
+        new_models.append({
+            "fid": factory,
+            "llm_name": model_id,
+            "tags": tags,
+            "max_tokens": max_tokens,
+            "model_type": model_type,
+            "is_tools": is_tools,
+            "status": StatusEnum.VALID.value,
+        })
+    
+    for model_info in new_models:
+        try:
+            LLMService.save(**model_info)
+            logging.info(f"Added new Dashscope model: {model_info['llm_name']}")
+        except Exception as e:
+            logging.warning(f"Failed to save model {model_info['llm_name']}: {e}")
+    
+    logging.info(f"Synced {len(new_models)} new models from Dashscope for factory {factory}")
 
 
 @manager.route("/factories", methods=["GET"])  # noqa: F821
@@ -121,6 +280,12 @@ async def set_api_key():
     
     if msg:
         return get_data_error_result(message=msg)
+
+    if factory == "Tongyi-Qianwen":
+        try:
+            await sync_dashscope_models_to_db(req["api_key"], req.get("base_url"), factory)
+        except Exception as e:
+            logging.warning(f"Failed to sync Dashscope models: {e}")
 
     llm_config = {"api_key": req["api_key"], "api_base": req.get("base_url", "")}
     for n in ["model_type", "llm_name"]:
