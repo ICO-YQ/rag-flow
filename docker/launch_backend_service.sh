@@ -28,10 +28,28 @@ load_env_file
 export http_proxy=""; export https_proxy=""; export no_proxy=""; export HTTP_PROXY=""; export HTTPS_PROXY=""; export NO_PROXY=""
 export PYTHONPATH=$(pwd)
 
-export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/
-JEMALLOC_PATH=$(pkg-config --variable=libdir jemalloc)/libjemalloc.so
+export LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu/:/usr/lib64/
 
-PY=python3
+if JEMALLOC_LIBDIR=$(pkg-config --variable=libdir jemalloc 2>/dev/null) \
+  && [[ -n "$JEMALLOC_LIBDIR" && -f "$JEMALLOC_LIBDIR/libjemalloc.so" ]]; then
+  JEMALLOC_PATH="$JEMALLOC_LIBDIR/libjemalloc.so"
+elif [[ -f /usr/lib64/libjemalloc.so.2 ]]; then
+  JEMALLOC_PATH=/usr/lib64/libjemalloc.so.2
+elif [[ -f /usr/lib/x86_64-linux-gnu/libjemalloc.so.2 ]]; then
+  JEMALLOC_PATH=/usr/lib/x86_64-linux-gnu/libjemalloc.so.2
+elif JEMALLOC_PATH=$(ldconfig -p 2>/dev/null | awk '/libjemalloc\.so/{print $NF; exit}') \
+  && [[ -n "$JEMALLOC_PATH" ]]; then
+  :
+else
+  echo "Warning: jemalloc not found, continuing without LD_PRELOAD."
+  JEMALLOC_PATH=
+fi
+
+if [[ -x ".venv/bin/python" ]]; then
+  PY=".venv/bin/python"
+else
+  PY="${PYTHON:-python3}"
+fi
 
 # Set default number of workers if WS is not set or less than 1
 if [[ -z "$WS" || $WS -lt 1 ]]; then
@@ -73,8 +91,11 @@ task_exe(){
     local retry_count=0
     while ! $STOP && [ $retry_count -lt $MAX_RETRIES ]; do
         echo "Starting task_executor.py for task $task_id (Attempt $((retry_count+1)))"
-        LD_PRELOAD=$JEMALLOC_PATH $PY rag/svr/task_executor.py "$task_id"
-        EXIT_CODE=$?
+        if LD_PRELOAD=$JEMALLOC_PATH "$PY" rag/svr/task_executor.py "$task_id"; then
+            EXIT_CODE=0
+        else
+            EXIT_CODE=$?
+        fi
         if [ $EXIT_CODE -eq 0 ]; then
             echo "task_executor.py for task $task_id exited successfully."
             break
@@ -96,8 +117,11 @@ run_server(){
     local retry_count=0
     while ! $STOP && [ $retry_count -lt $MAX_RETRIES ]; do
         echo "Starting ragflow_server.py (Attempt $((retry_count+1)))"
-        $PY api/ragflow_server.py
-        EXIT_CODE=$?
+        if "$PY" api/ragflow_server.py; then
+            EXIT_CODE=0
+        else
+            EXIT_CODE=$?
+        fi
         if [ $EXIT_CODE -eq 0 ]; then
             echo "ragflow_server.py exited successfully."
             break
