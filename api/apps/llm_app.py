@@ -23,6 +23,7 @@ from api.apps import login_required, current_user
 from api.db.services.tenant_llm_service import LLMFactoriesService, TenantLLMService
 from api.db.services.llm_service import LLMService
 from api.utils.api_utils import get_allowed_llm_factories, get_data_error_result, get_json_result, get_request_json, server_error_response, validate_request
+from api.utils.bailian_model_utils import TONGYI_QIANWEN_FACTORY, fetch_bailian_models
 from common.constants import StatusEnum, LLMType
 from api.db.db_models import TenantLLM
 from rag.utils.base64_image import test_image
@@ -54,6 +55,56 @@ def factories():
         return get_json_result(data=fac)
     except Exception as e:
         return server_error_response(e)
+
+
+def _normalize_llm_row(llm):
+    if isinstance(llm, dict):
+        return {
+            "llm_name": llm["llm_name"],
+            "model_type": llm["model_type"],
+            "max_tokens": llm.get("max_tokens") or 8192,
+        }
+    return {
+        "llm_name": llm.llm_name,
+        "model_type": llm.model_type,
+        "max_tokens": llm.max_tokens or 8192,
+    }
+
+
+def _merge_llm_rows(*llm_groups):
+    merged = {}
+    for llm_group in llm_groups:
+        for llm in llm_group:
+            row = _normalize_llm_row(llm)
+            merged[row["llm_name"]] = llm
+    return list(merged.values())
+
+
+def _sync_llm_catalog(llm_rows):
+    for llm in llm_rows:
+        filters = [
+            LLMService.model.fid == llm["fid"],
+            LLMService.model.llm_name == llm["llm_name"],
+        ]
+        update_data = {
+            "model_type": llm["model_type"],
+            "max_tokens": llm.get("max_tokens") or 8192,
+            "tags": llm["tags"],
+            "is_tools": llm["is_tools"],
+            "status": llm["status"],
+        }
+        if not LLMService.filter_update(filters, update_data):
+            LLMService.save(**llm)
+
+
+async def _get_bailian_llms(api_key, base_url, timeout_seconds):
+    llms = await asyncio.wait_for(
+        asyncio.to_thread(fetch_bailian_models, api_key, base_url),
+        timeout=timeout_seconds,
+    )
+    if llms:
+        _sync_llm_catalog(llms)
+    return llms
 
 
 @manager.route("/set_api_key", methods=["POST"])  # noqa: F821
@@ -130,27 +181,39 @@ async def set_api_key():
             break
 
     if req.get("verify", False):
-        return get_json_result(data={"message": msg, "success": len(msg.strip())==0})
+        return get_json_result(data={"message": msg, "success": len(msg.strip()) == 0})
 
     if msg:
         return get_data_error_result(message=msg)
 
-    llm_config = {"api_key": req["api_key"], "api_base": base_url}
-    for n in ["model_type", "llm_name"]:
-        if n in req:
-            llm_config[n] = req[n]
+    llms_to_save = source_llms
+    if factory == TONGYI_QIANWEN_FACTORY:
+        try:
+            bailian_llms = await _get_bailian_llms(req["api_key"], base_url, timeout_seconds)
+            if bailian_llms:
+                llms_to_save = _merge_llm_rows(source_llms, bailian_llms)
+            else:
+                logging.warning("No Bailian models fetched for %s; fallback to configured models.", factory)
+        except Exception as e:
+            logging.warning("Failed to fetch Bailian models for %s; fallback to configured models: %s", factory, e)
 
-    for llm in source_llms:
-        llm_config["max_tokens"] = llm.max_tokens
-        if not TenantLLMService.filter_update([TenantLLM.tenant_id == current_user.id, TenantLLM.llm_factory == factory, TenantLLM.llm_name == llm.llm_name], llm_config):
+    for llm in llms_to_save:
+        llm_row = _normalize_llm_row(llm)
+        tenant_llm_config = {
+            "api_key": req["api_key"],
+            "api_base": base_url,
+            "model_type": llm_row["model_type"],
+            "max_tokens": llm_row["max_tokens"],
+        }
+        if not TenantLLMService.filter_update([TenantLLM.tenant_id == current_user.id, TenantLLM.llm_factory == factory, TenantLLM.llm_name == llm_row["llm_name"]], tenant_llm_config):
             TenantLLMService.save(
                 tenant_id=current_user.id,
                 llm_factory=factory,
-                llm_name=llm.llm_name,
-                model_type=llm.model_type,
-                api_key=llm_config["api_key"],
-                api_base=llm_config["api_base"],
-                max_tokens=llm_config["max_tokens"],
+                llm_name=llm_row["llm_name"],
+                model_type=llm_row["model_type"],
+                api_key=tenant_llm_config["api_key"],
+                api_base=tenant_llm_config["api_base"],
+                max_tokens=tenant_llm_config["max_tokens"],
             )
 
     return get_json_result(data=True)

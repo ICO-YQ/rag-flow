@@ -901,10 +901,17 @@ async def relevant_chunks_with_toc(query: str, toc: list[dict], chat_mdl, topn: 
 
 META_DATA = load_prompt("meta_data")
 async def gen_metadata(chat_mdl, schema: dict, content: str):
+    schema = deepcopy(schema) if isinstance(schema, dict) else {}
+    properties = schema.get("properties")
+    if not isinstance(properties, dict) or not properties:
+        return ""
     template = PROMPT_JINJA_ENV.from_string(META_DATA)
-    for k, desc in schema["properties"].items():
+    for k, desc in properties.items():
+        if not isinstance(desc, dict):
+            properties[k] = desc = {"description": str(desc)}
         if "enum" in desc and not desc.get("enum"):
             del desc["enum"]
+        desc.setdefault("description", "")
         if desc.get("enum"):
             desc["description"] += "\n** Extracted values must strictly match the given list specified by `enum`. **"
     system_prompt = template.render(content=content, schema=schema)

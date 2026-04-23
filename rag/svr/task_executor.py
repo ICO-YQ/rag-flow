@@ -109,6 +109,20 @@ TASK_TYPE_TO_PIPELINE_TASK_TYPE = {
     "memory": PipelineTaskType.MEMORY,
 }
 
+
+def _build_metadata_schema(parser_config):
+    schema = copy.deepcopy(turn2jsonschema(parser_config.get("metadata") or []))
+    built_in_schema = turn2jsonschema(parser_config.get("built_in_metadata") or [])
+    if built_in_schema.get("properties"):
+        if not schema:
+            schema = {"type": "object", "properties": {}, "additionalProperties": False}
+        schema.setdefault("type", "object")
+        schema.setdefault("properties", {})
+        schema["properties"].update(built_in_schema["properties"])
+        schema["additionalProperties"] = False
+    return schema
+
+
 UNACKED_ITERATOR = None
 
 CONSUMER_NO = "0" if len(sys.argv) < 2 else sys.argv[1]
@@ -407,26 +421,26 @@ async def build_chunks(task, progress_callback):
             raise
         progress_callback(msg="Question generation {} chunks completed in {:.2f}s".format(len(docs), timer() - st))
 
-    if task["parser_config"].get("enable_metadata", False) and (task["parser_config"].get("metadata") or task["parser_config"].get("built_in_metadata")):
+    metadata_schema = _build_metadata_schema(task["parser_config"])
+    if task["parser_config"].get("enable_metadata", False) and metadata_schema.get("properties"):
         st = timer()
         progress_callback(msg="Start to generate meta-data for every chunk ...")
         chat_model_config = get_model_config_by_type_and_name(task["tenant_id"], LLMType.CHAT, task["llm_id"])
         chat_mdl = LLMBundle(task["tenant_id"], chat_model_config, lang=task["language"])
 
         async def gen_metadata_task(chat_mdl, d):
-            metadata_conf = list(task["parser_config"].get("metadata", [])) + list(task["parser_config"].get("built_in_metadata") or [])
             cached = get_llm_cache(chat_mdl.llm_name, d["content_with_weight"], "metadata",
-                                   metadata_conf)
+                                   metadata_schema)
             if not cached:
                 if has_canceled(task["id"]):
                     progress_callback(-1, msg="Task has been canceled.")
                     return
                 async with chat_limiter:
                     cached = await gen_metadata(chat_mdl,
-                                                turn2jsonschema(metadata_conf),
+                                                metadata_schema,
                                                 d["content_with_weight"])
                 set_llm_cache(chat_mdl.llm_name, d["content_with_weight"], cached, "metadata",
-                              metadata_conf)
+                              metadata_schema)
             if cached:
                 d["metadata_obj"] = cached
 
@@ -443,14 +457,13 @@ async def build_chunks(task, progress_callback):
             raise
         metadata = {}
         for doc in docs:
-            metadata = update_metadata_to(metadata, doc["metadata_obj"])
-            del doc["metadata_obj"]
+            metadata = update_metadata_to(metadata, doc.pop("metadata_obj", None))
         if metadata:
             existing_meta = DocMetadataService.get_document_metadata(task["doc_id"])
             existing_meta = existing_meta if isinstance(existing_meta, dict) else {}
             metadata = update_metadata_to(metadata, existing_meta)
             DocMetadataService.update_document_metadata(task["doc_id"], metadata)
-        progress_callback(msg="Question generation {} chunks completed in {:.2f}s".format(len(docs), timer() - st))
+        progress_callback(msg="Metadata generation {} chunks completed in {:.2f}s".format(len(docs), timer() - st))
 
     if task["kb_parser_config"].get("tag_kb_ids", []):
         progress_callback(msg="Start to tag for every chunk ...")

@@ -308,7 +308,7 @@ def _is_json_schema(obj: dict) -> bool:
 
 
 def _is_metadata_list(obj: list) -> bool:
-    if not isinstance(obj, list) or not obj:
+    if not isinstance(obj, list):
         return False
     for item in obj:
         if not isinstance(item, dict):
@@ -323,6 +323,26 @@ def _is_metadata_list(obj: list) -> bool:
         if "descriptions" in item and not isinstance(item["descriptions"], str):
             return False
     return True
+
+
+def _plain_dict_to_metadata_list(obj: dict) -> list[dict]:
+    metadata = []
+    for key, value in obj.items():
+        if not isinstance(key, str) or not key:
+            continue
+        item = {"key": key, "description": ""}
+        if isinstance(value, str):
+            item["description"] = value
+        elif isinstance(value, dict):
+            description = value.get("description", value.get("descriptions", ""))
+            item["description"] = description if isinstance(description, str) else ""
+            enum = value.get("enum")
+            if enum is None and isinstance(value.get("items"), dict):
+                enum = value["items"].get("enum")
+            if isinstance(enum, list):
+                item["enum"] = enum
+        metadata.append(item)
+    return metadata
 
 
 def turn2jsonschema(obj: dict | list) -> Dict[str, Any]:
@@ -340,4 +360,6 @@ def turn2jsonschema(obj: dict | list) -> Dict[str, Any]:
                 normalized_item["enum"] = item["enum"]
             normalized.append(normalized_item)
         return metadata_schema(normalized)
+    if isinstance(obj, dict):
+        return metadata_schema(_plain_dict_to_metadata_list(obj))
     return {}
