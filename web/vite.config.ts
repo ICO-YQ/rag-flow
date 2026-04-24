@@ -40,6 +40,7 @@ function resolveMinify(value: string | undefined): MinifyValue {
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+  const enableInspector = env.VITE_REACT_DEV_INSPECTOR === 'true';
 
   const proxySchemes = {
     python: {
@@ -112,7 +113,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [
-      inspectorBabelPlugin(),
+      ...(enableInspector ? [inspectorBabelPlugin()] : []),
       react(),
       viteStaticCopy({
         targets: [
@@ -133,7 +134,7 @@ export default defineConfig(({ mode }) => {
           },
         },
       }),
-      inspectorServer(),
+      ...(enableInspector ? [inspectorServer()] : []),
     ],
     resolve: {
       alias: {

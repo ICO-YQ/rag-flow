@@ -88,7 +88,7 @@ def _apply_model_family_policies(
         if provider == SupportedLiteLLMProvider.HunYuan:
             for key in ("presence_penalty", "frequency_penalty"):
                 sanitized_gen_conf.pop(key, None)
-        elif "kimi-k2.5" in model_name_lower:
+        elif "kimi-k2.5" in model_name_lower or "kimi-k2.6" in model_name_lower:
             reasoning = sanitized_gen_conf.pop("reasoning", None)
             thinking = {"type": "enabled"}
             if reasoning is not None:
@@ -107,6 +107,13 @@ def _apply_model_family_policies(
         return sanitized_gen_conf, sanitized_kwargs
 
     return sanitized_gen_conf, sanitized_kwargs
+
+
+def _normalize_litellm_model_name(provider: SupportedLiteLLMProvider | str | None, model_name: str) -> str:
+    normalized = (model_name or "").strip()
+    if provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope} and normalized.lower().startswith("kimi-k2"):
+        return normalized.lower()
+    return normalized
 
 
 class Base(ABC):
@@ -1249,7 +1256,7 @@ class LiteLLMBase(ABC):
         self.timeout = int(os.environ.get("LLM_TIMEOUT_SECONDS", 600))
         self.provider = kwargs.get("provider", "")
         self.prefix = LITELLM_PROVIDER_PREFIX.get(self.provider, "")
-        self.model_name = f"{self.prefix}{model_name}"
+        self.model_name = f"{self.prefix}{_normalize_litellm_model_name(self.provider, model_name)}"
         self.api_key = key
         self.base_url = (base_url or FACTORY_DEFAULT_BASE_URL.get(self.provider, "")).rstrip("/")
         # Configure retry parameters

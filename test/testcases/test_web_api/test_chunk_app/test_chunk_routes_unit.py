@@ -942,6 +942,48 @@ def test_retrieval_test_branch_matrix_unit(monkeypatch):
 
 
 @pytest.mark.p2
+def test_retrieval_test_falls_back_when_tenant_embd_id_is_stale_unit(monkeypatch):
+    module = _load_chunk_module(monkeypatch)
+    module.request = SimpleNamespace(headers={"X-Request-ID": "req-r"}, args={})
+
+    class _Retriever:
+        async def retrieval(self, *_args, **_kwargs):
+            return {"chunks": [{"id": "c1", "vector": [0.1], "content_with_weight": "chunk-content"}]}
+
+        def retrieval_by_children(self, chunks, _tenant_ids):
+            return list(chunks)
+
+    llm_calls = []
+    fallback_calls = []
+
+    monkeypatch.setattr(module, "LLMBundle", lambda *args, **kwargs: llm_calls.append((args, kwargs)) or SimpleNamespace())
+    monkeypatch.setattr(module.UserTenantService, "query", lambda **_kwargs: [_DummyTenant("tenant-1")], raising=False)
+    monkeypatch.setattr(module.KnowledgebaseService, "query", lambda **_kwargs: True, raising=False)
+    monkeypatch.setattr(
+        module.KnowledgebaseService,
+        "get_by_id",
+        lambda _kb_id: (True, SimpleNamespace(tenant_id="tenant-kb", embd_id="embd-fallback", tenant_embd_id=238)),
+        raising=False,
+    )
+    monkeypatch.setattr(module, "get_model_config_by_id", lambda *_args, **_kwargs: (_ for _ in ()).throw(LookupError("Tenant Model with id 238 not found")))
+    monkeypatch.setattr(
+        module,
+        "get_model_config_by_type_and_name",
+        lambda tenant_id, model_type, model_name: fallback_calls.append((tenant_id, model_type, model_name))
+        or {"llm_name": "stub-model", "model_type": "embedding"},
+    )
+    monkeypatch.setattr(module.settings, "retriever", _Retriever(), raising=False)
+    monkeypatch.setattr(module, "label_question", lambda *_args, **_kwargs: ["lbl"])
+
+    _set_request_json(monkeypatch, module, {"kb_id": ["kb-1"], "question": "q"})
+    res = _run(module.retrieval_test())
+
+    assert res["code"] == 0, res
+    assert fallback_calls == [("tenant-kb", module.LLMType.EMBEDDING, "embd-fallback")]
+    assert llm_calls, "embedding model should still be instantiated via fallback"
+
+
+@pytest.mark.p2
 def test_knowledge_graph_repeat_deal_matrix_unit(monkeypatch):
     module = _load_chunk_module(monkeypatch)
     module.request = SimpleNamespace(args={"doc_id": "doc-1"}, headers={})

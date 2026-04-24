@@ -72,6 +72,12 @@ def _model_name(model) -> str:
     return ""
 
 
+def _normalize_model_name(name: str) -> str:
+    if name.lower().startswith("kimi-k2"):
+        return name.lower()
+    return name
+
+
 def _first_int(model: dict, keys: tuple[str, ...], default: int = 8192) -> int:
     for key in keys:
         value = model.get(key)
@@ -243,7 +249,7 @@ def fetch_bailian_models(api_key: str, base_url: str | None = None) -> list[dict
             break
 
         for raw_model in page_models:
-            name = _model_name(raw_model)
+            name = _normalize_model_name(_model_name(raw_model))
             if not name or name in seen:
                 continue
             seen.add(name)
