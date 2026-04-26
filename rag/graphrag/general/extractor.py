@@ -43,7 +43,7 @@ from rag.prompts.generator import message_fit_in
 from common.exceptions import TaskCanceledException
 
 GRAPH_FIELD_SEP = "<SEP>"
-DEFAULT_ENTITY_TYPES = ["organization", "person", "geo", "event", "category"]
+DEFAULT_ENTITY_TYPES = []
 ENTITY_EXTRACTION_MAX_GLEANINGS = 2
 MAX_CONCURRENT_PROCESS_AND_EXTRACT_CHUNK = int(os.environ.get("MAX_CONCURRENT_PROCESS_AND_EXTRACT_CHUNK", 10))
 
@@ -59,7 +59,7 @@ class Extractor:
     ):
         self._llm = llm_invoker
         self._language = language
-        self._entity_types = entity_types or DEFAULT_ENTITY_TYPES
+        self._entity_types = DEFAULT_ENTITY_TYPES if entity_types is None else entity_types
 
     @staticmethod
     def _normalize_response_text(response):

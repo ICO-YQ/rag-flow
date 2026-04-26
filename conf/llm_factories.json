@@ -380,6 +380,48 @@
             "url" : "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "llm": [
                 {
+                    "llm_name": "glm-5.1",
+                    "tags": "LLM,CHAT,200K",
+                    "max_tokens": 202752,
+                    "model_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "glm-5",
+                    "tags": "LLM,CHAT,200K",
+                    "max_tokens": 202752,
+                    "model_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "qwen3.6-plus",
+                    "tags": "LLM,CHAT,1M,IMAGE2TEXT",
+                    "max_tokens": 1000000,
+                    "model_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "qwen3.6-plus-2026-04-02",
+                    "tags": "LLM,CHAT,1M,IMAGE2TEXT",
+                    "max_tokens": 1000000,
+                    "model_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "qwen3.6-flash",
+                    "tags": "LLM,CHAT,1M,IMAGE2TEXT",
+                    "max_tokens": 1000000,
+                    "model_type": "chat",
+                    "is_tools": true
+                },
+                {
+                    "llm_name": "qwen3.6-flash-2026-04-16",
+                    "tags": "LLM,CHAT,1M,IMAGE2TEXT",
+                    "max_tokens": 1000000,
+                    "model_type": "chat",
+                    "is_tools": true
+                },
+                {
                     "llm_name": "qwen3.5-122b-a10b",
                     "tags": "LLM,CHAT,128k",
                     "max_tokens": 128000,

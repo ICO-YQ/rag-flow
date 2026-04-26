@@ -80,6 +80,13 @@ def _apply_model_family_policies(
         return sanitized_gen_conf, sanitized_kwargs
 
     if backend == "litellm":
+        if provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope} and model_name_lower.startswith("dashscope/glm-"):
+            extra_body = sanitized_kwargs.get("extra_body")
+            if not isinstance(extra_body, dict):
+                extra_body = {}
+            extra_body.setdefault("enable_thinking", False)
+            sanitized_kwargs["extra_body"] = extra_body
+
         if provider in {SupportedLiteLLMProvider.OpenAI, SupportedLiteLLMProvider.Azure_OpenAI} and "gpt-5" in model_name_lower:
             for key in ("temperature", "top_p", "logprobs", "top_logprobs"):
                 sanitized_gen_conf.pop(key, None)
@@ -111,8 +118,10 @@ def _apply_model_family_policies(
 
 def _normalize_litellm_model_name(provider: SupportedLiteLLMProvider | str | None, model_name: str) -> str:
     normalized = (model_name or "").strip()
-    if provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope} and normalized.lower().startswith("kimi-k2"):
-        return normalized.lower()
+    if provider in {SupportedLiteLLMProvider.Tongyi_Qianwen, SupportedLiteLLMProvider.Dashscope}:
+        lower_model_name = normalized.lower()
+        if lower_model_name.startswith(("qwen", "glm-", "kimi-")):
+            return lower_model_name
     return normalized
 
 

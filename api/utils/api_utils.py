@@ -431,13 +431,7 @@ def get_parser_config(chunk_method, parser_config):
             },
             "graphrag": {
                 "use_graphrag": True,
-                "entity_types": [
-                    "organization",
-                    "person",
-                    "geo",
-                    "event",
-                    "category",
-                ],
+                "entity_types": [],
                 "method": "light",
             },
             "parent_child": {
@@ -458,7 +452,7 @@ def get_parser_config(chunk_method, parser_config):
         "knowledge_graph": {
             "chunk_token_num": 8192,
             "delimiter": r"\n",
-            "entity_types": ["organization", "person", "location", "event", "time"],
+            "entity_types": [],
             "raptor": {"use_raptor": False},
             "graphrag": {"use_graphrag": False},
         },

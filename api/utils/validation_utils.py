@@ -356,7 +356,7 @@ class RaptorConfig(Base):
 
 class GraphragConfig(Base):
     use_graphrag: Annotated[bool, Field(default=False)]
-    entity_types: Annotated[list[str], Field(default_factory=lambda: ["organization", "person", "geo", "event", "category"])]
+    entity_types: Annotated[list[str], Field(default_factory=list)]
     method: Annotated[Literal["light", "general"], Field(default="light")]
     community: Annotated[bool, Field(default=False)]
     resolution: Annotated[bool, Field(default=False)]
@@ -957,4 +957,3 @@ def validate_chunk_method(doc, chunk_method=None):
     if doc.type == FileType.VISUAL or re.search(r"\.(ppt|pptx|pages)$", doc.name):
         return "Not supported yet!", RetCode.DATA_ERROR
     return None, None
-

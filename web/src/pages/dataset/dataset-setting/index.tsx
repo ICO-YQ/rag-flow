@@ -46,13 +46,7 @@ export const DataSetContext = createContext<{
   knowledgeDetails: IKnowledge;
 }>({ loading: false, knowledgeDetails: {} as IKnowledge });
 
-const initialEntityTypes = [
-  'organization',
-  'person',
-  'geo',
-  'event',
-  'category',
-];
+const initialEntityTypes: string[] = [];
 
 const enum MethodValue {
   General = 'general',

@@ -1147,13 +1147,7 @@ async def do_handle_task(task):
                 {
                     "graphrag": {
                         "use_graphrag": True,
-                        "entity_types": [
-                            "organization",
-                            "person",
-                            "geo",
-                            "event",
-                            "category",
-                        ],
+                        "entity_types": [],
                         "method": "light",
                     }
                 }
@@ -1182,6 +1176,14 @@ async def do_handle_task(task):
                 with_community=with_community,
             )
             logging.info(f"GraphRAG task result for task {task}:\n{result}")
+        if result.get("total_docs", 0) > 0 and not result.get("ok_docs"):
+            failed_docs = result.get("failed_docs") or []
+            failed_preview = "; ".join([str(item) for item in failed_docs[:3]])
+            msg = "Knowledge Graph failed: no subgraphs generated"
+            if failed_preview:
+                msg = f"{msg}. Failed docs: {failed_preview}"
+            progress_callback(prog=-1.0, msg=msg)
+            raise Exception(msg)
         progress_callback(prog=1.0, msg="Knowledge Graph done ({:.2f}s)".format(timer() - start_ts))
         return
     elif task_type == "mindmap":

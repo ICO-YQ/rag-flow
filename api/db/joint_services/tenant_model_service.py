@@ -13,10 +13,13 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-import os
 import enum
+import os
+from peewee import fn
+
 from common import settings
 from common.constants import LLMType
+from api.db.db_models import DB
 from api.db.services.llm_service import LLMService
 from api.db.services.tenant_llm_service import TenantLLMService, TenantService
 
@@ -30,6 +33,29 @@ def get_model_config_by_id(tenant_model_id: int) -> dict:
     if llm:
         config_dict["is_tools"] = llm[0].is_tools
     return config_dict
+
+
+def _supports_case_insensitive_lookup(model_name: str) -> bool:
+    normalized = model_name.lower()
+    return normalized.startswith(("glm-", "qwen", "kimi-"))
+
+
+@DB.connection_context()
+def _get_case_insensitive_chat_model_config(tenant_id: str, model_type: str, model_name: str):
+    pure_model_name, fid = TenantLLMService.split_model_name_and_factory(model_name)
+    if model_type != LLMType.CHAT.value or not _supports_case_insensitive_lookup(pure_model_name):
+        return None
+
+    filters = [
+        TenantLLMService.model.tenant_id == tenant_id,
+        TenantLLMService.model.model_type == model_type,
+        fn.LOWER(TenantLLMService.model.llm_name) == pure_model_name.lower(),
+    ]
+    if fid:
+        filters.append(TenantLLMService.model.llm_factory == fid)
+
+    model_config = TenantLLMService.model.select().where(*filters).first()
+    return model_config.to_dict() if model_config else None
 
 
 def get_model_config_by_type_and_name(tenant_id: str, model_type: str, model_name: str):
@@ -60,8 +86,11 @@ def get_model_config_by_type_and_name(tenant_id: str, model_type: str, model_nam
         else:
             model_config = TenantLLMService.get_api_key(tenant_id, pure_model_name, model_type_val)
             if not model_config:
-                raise LookupError(f"Tenant Model with name {model_name} and type {model_type_val} not found")
-            config_dict = model_config.to_dict()
+                config_dict = _get_case_insensitive_chat_model_config(tenant_id, model_type_val, model_name)
+                if not config_dict:
+                    raise LookupError(f"Tenant Model with name {model_name} and type {model_type_val} not found")
+            else:
+                config_dict = model_config.to_dict()
     else:
         # model_name without @factory
         config_dict = model_config.to_dict()

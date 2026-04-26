@@ -60,29 +60,13 @@ export const formSchema = z
               path: ['prompt'],
             },
           ),
-        graphrag: z
-          .object({
-            use_graphrag: z.boolean().optional(),
-            entity_types: z.array(z.string()).optional(),
-            method: z.string().optional(),
-            resolution: z.boolean().optional(),
-            community: z.boolean().optional(),
-          })
-          .refine(
-            (data) => {
-              if (
-                data.use_graphrag &&
-                (!data.entity_types || data.entity_types.length === 0)
-              ) {
-                return false;
-              }
-              return true;
-            },
-            {
-              message: 'Please enter Entity types',
-              path: ['entity_types'],
-            },
-          ),
+        graphrag: z.object({
+          use_graphrag: z.boolean().optional(),
+          entity_types: z.array(z.string()).optional(),
+          method: z.string().optional(),
+          resolution: z.boolean().optional(),
+          community: z.boolean().optional(),
+        }),
         metadata: z.any().optional(),
         built_in_metadata: z
           .array(
